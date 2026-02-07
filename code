@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+
+contract InsuranceSmartContract {
+
+    address public insurer;
+
+    constructor() {
+        insurer = msg.sender;
+    }
+
+    // =========================
+    // MODIFIERS
+    // =========================
+    modifier onlyInsurer() {
+        require(msg.sender == insurer, "Only insurer can perform this action");
+        _;
+    }
+
+    modifier policyExists(uint256 _policyId) {
+        require(_policyId < policyCount, "Policy does not exist");
+        _;
+    }
+
+    // =========================
+    // STRUCTS
+    // =========================
+    struct Policy {
+        address policyholder;
+        uint256 premium;
+        uint256 coverageAmount;
+        uint256 startTime;
+        uint256 duration;
+        bool active;
+        bool premiumPaid;
+    }
+
+    struct Claim {
+        uint256 claimAmount;
+        string reason;
+        bool submitted;
+        bool approved;
+        bool paid;
+    }
+
+    // =========================
+    // STATE VARIABLES
+    // =========================
+    uint256 public policyCount;
+    mapping(uint256 => Policy) public policies;
+    mapping(uint256 => Claim) public claims;
+
+    // =========================
+    // EVENTS
+    // =========================
+    event PolicyIssued(
+        uint256 indexed policyId,
+        address indexed policyholder,
+        uint256 premium,
+        uint256 coverageAmount,
+        uint256 duration
+    );
+
+    event PremiumPaid(uint256 indexed policyId, address indexed policyholder);
+    event ClaimSubmitted(uint256 indexed policyId, uint256 claimAmount, string reason);
+    event ClaimApproved(uint256 indexed policyId);
+    event ClaimPaid(uint256 indexed policyId, uint256 amount);
+
+    // =========================
+    // ISSUE POLICY
+    // =========================
+    function issuePolicy(
+        address _policyholder,
+        uint256 _premium,
+        uint256 _coverageAmount,
+        uint256 _duration
+    ) external onlyInsurer {
+
+        policies[policyCount] = Policy({
+            policyholder: _policyholder,
+            premium: _premium,
+            coverageAmount: _coverageAmount,
+            startTime: block.timestamp,
+            duration: _duration,
+            active: true,
+            premiumPaid: false
+        });
+
+        emit PolicyIssued(
+            policyCount,
+            _policyholder,
+            _premium,
+            _coverageAmount,
+            _duration
+        );
+
+        policyCount++;
+    }
+
+    // =========================
+    // PAY PREMIUM
+    // =========================
+    function payPremium(uint256 _policyId)
+        external
+        payable
+        policyExists(_policyId)
+    {
+        Policy storage policy = policies[_policyId];
+
+        require(msg.sender == policy.policyholder, "Not policyholder");
+        require(policy.active, "Policy inactive");
+        require(!policy.premiumPaid, "Premium already paid");
+        require(msg.value == policy.premium, "Incorrect premium amount");
+        require(
+            block.timestamp <= policy.startTime + policy.duration,
+            "Policy expired"
+        );
+
+        policy.premiumPaid = true;
+
+        emit PremiumPaid(_policyId, msg.sender);
+    }
+
+    // =========================
+    // SUBMIT CLAIM
+    // =========================
+    function submitClaim(
+        uint256 _policyId,
+        uint256 _claimAmount,
+        string calldata _reason
+    )
+        external
+        policyExists(_policyId)
+    {
+        Policy storage policy = policies[_policyId];
+
+        require(msg.sender == policy.policyholder, "Not policyholder");
+        require(policy.active, "Policy inactive");
+        require(policy.premiumPaid, "Premium not paid");
+        require(
+            block.timestamp <= policy.startTime + policy.duration,
+            "Policy expired"
+        );
+        require(!claims[_policyId].submitted, "Claim already submitted");
+        require(_claimAmount <= policy.coverageAmount, "Exceeds coverage");
+
+        claims[_policyId] = Claim({
+            claimAmount: _claimAmount,
+            reason: _reason,
+            submitted: true,
+            approved: false,
+            paid: false
+        });
+
+        emit ClaimSubmitted(_policyId, _claimAmount, _reason);
+    }
+
+    // =========================
+    // APPROVE CLAIM
+    // =========================
+    function approveClaim(uint256 _policyId)
+        external
+        onlyInsurer
+        policyExists(_policyId)
+    {
+        Claim storage claim = claims[_policyId];
+
+        require(claim.submitted, "No claim submitted");
+        require(!claim.approved, "Already approved");
+
+        claim.approved = true;
+
+        emit ClaimApproved(_policyId);
+    }
+
+    // =========================
+    // PAY CLAIM
+    // =========================
+    function payClaim(uint256 _policyId)
+        external
+        onlyInsurer
+        policyExists(_policyId)
+    {
+        Policy storage policy = policies[_policyId];
+        Claim storage claim = claims[_policyId];
+
+        require(claim.approved, "Claim not approved");
+        require(!claim.paid, "Claim already paid");
+        require(address(this).balance >= claim.claimAmount, "Insufficient funds");
+
+        claim.paid = true;
+        policy.active = false;
+
+        payable(policy.policyholder).transfer(claim.claimAmount);
+
+        emit ClaimPaid(_policyId, claim.claimAmount);
+    }
+
+    // =========================
+    // INSURER FUNDS CONTRACT
+    // =========================
+    receive() external payable {}
+}
